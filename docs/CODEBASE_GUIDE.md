@@ -43,6 +43,7 @@
     - [7.22 services/benchmark.py — The Benchmark Harness](#722-servicesbenchmarkpy--the-benchmark-harness)
     - [7.23 services/analytics.py — Sustainability Analytics](#723-servicesanalyticspy--sustainability-analytics)
     - [7.24 api/ — REST Layer](#724-apiroutes--rest-layer)
+    - [7.25 OpenAPI Document — Machine-Readable API Description](#725-openapi-document--machine-readable-api-description)
 8. [The Four Research Questions — Implementation Summary](#8-the-four-research-questions--implementation-summary)
 9. [How "Greener" Is Measured: Evaluation & Benchmarking](#9-how-greener-is-measured-evaluation--benchmarking)
 10. [Design Decisions & Trade-offs](#10-design-decisions--trade-offs)
@@ -758,6 +759,64 @@ testable.
 
 ---
 
+### 7.25 `OpenAPI Document` — Machine-Readable API Description
+
+The **entire API is formally described by an OpenAPI 3.1.0 document**. This is not a
+hand-written spec that can drift out of sync with the code — it is *generated from the
+running FastAPI application itself*, so it always reflects the real routes, request
+bodies, query parameters, and validation rules.
+
+**Why OpenAPI matters here:**
+- It is a **standard, machine-readable contract** (industry-wide) for the API — not just prose documentation.
+- It powers **interactive docs** at `/docs` (Swagger UI), where you can call every endpoint live.
+- It enables **client/SDK code generation**, automated **contract testing**, and **API gateway** import.
+- It gives a single source of truth that stays correct because the app derives it from the actual route definitions and Pydantic schemas (`schemas.py`).
+
+**How it is produced:**
+
+| Artifact | Path | What it is |
+|----------|------|------------|
+| Live spec (served by the app) | `GET /openapi.json` | Always in sync — computed at runtime by FastAPI |
+| Interactive UI (Swagger UI) | `GET /docs` | Renders the spec; lets you try requests in the browser |
+| Static JSON snapshot | `docs/openapi.json` | Version-controlled copy for review, diffing, CI |
+| Static YAML snapshot | `docs/openapi.yaml` | Same content, YAML form (easier to read/diff) |
+| Export script | `scripts/export_openapi.py` | Regenerates both static snapshots from `app.openapi()` |
+
+**Regenerating the static snapshots** (run after adding/changing any route):
+
+```bash
+venv/bin/python scripts/export_openapi.py
+```
+
+The script imports `app.main.app`, calls FastAPI's `app.openapi()` (which walks every
+`APIRouter` and Pydantic model), and writes `docs/openapi.json` + `docs/openapi.yaml`.
+
+**What the document contains:**
+
+- **`info`** — title (`Green Model Advisor`), version (`1.0.0`), and description.
+- **`paths`** — all **16 endpoints**, each with HTTP method, tags, parameters, request/response bodies, and status codes:
+  - `POST /api/generate`, `POST /api/generate/baseline`, `POST /api/estimate`
+  - `GET /api/models`, `/api/adapters`, `/api/regions`, `/api/catalog`
+  - `POST /api/benchmark/run`, `POST /api/benchmark/aggregate`
+  - `GET /api/analytics/summary`, `/timeseries`, `/benchmarks`, `/requests`, `/requests/{request_id}`
+  - `GET /health`, `GET /`
+- **`components/schemas`** — the typed request models, generated from `app/schemas.py`:
+  - `GenerateRequest` (prompt, history, model/adapter overrides, pruning/context/early-exit/LoRA toggles, `strategy`, `region`, `weights`, `constraints`, …)
+  - `BaselineRequest`, `BenchmarkRequest`, `EstimateRequestLegacy`
+  - `HTTPValidationError` / `ValidationError` (FastAPI's standard 422 error shape)
+
+**Viewing it:**
+
+1. Start the server (`venv/bin/uvicorn run:app` or `venv/bin/python run.py`) and open `http://localhost:8000/docs`.
+2. Fetch raw JSON: `curl http://localhost:8000/openapi.json`.
+3. Or read the checked-in snapshots directly: `docs/openapi.yaml` / `docs/openapi.json`.
+
+> **Rule of thumb:** if you add a route or change a Pydantic field in `schemas.py`, re-run
+> `scripts/export_openapi.py` so the static docs stay accurate — the live `/openapi.json`
+> updates automatically either way.
+
+---
+
 ## 8. The Four Research Questions — Implementation Summary
 
 | RQ | Technique | Where | Deliverable |
@@ -940,4 +999,13 @@ curl -X POST localhost:8000/api/generate \
 | GET | `/api/analytics/benchmarks` | Historical benchmark runs |
 | GET | `/api/analytics/requests` | Recent request records |
 | GET | `/api/analytics/requests/{id}` | Single record detail |
-| GET | `/docs` | OpenAPI interactive docs |
+| GET | `/docs` | OpenAPI interactive docs (Swagger UI) |
+| GET | `/openapi.json` | Live OpenAPI 3.1.0 specification (machine-readable) |
+
+**Related API documentation files:**
+
+| File | Description |
+|------|-------------|
+| `docs/openapi.json` | Static OpenAPI 3.1.0 spec (JSON) — full request/response schemas for all 16 endpoints |
+| `docs/openapi.yaml` | Same spec in YAML form |
+| `scripts/export_openapi.py` | Regenerates both snapshots from the app (`venv/bin/python scripts/export_openapi.py`) |
